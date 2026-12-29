@@ -1,0 +1,109 @@
+name: macOS Intel (Sciter, sin Flutter)
+
+# Compila RustDesk con la UI Sciter (sin Flutter ni Metal) para x86_64-apple-darwin,
+# apuntando a CPUs sin AVX (Core 2 Duo). Se lanza a mano: Actions > Run workflow.
+
+on:
+  workflow_dispatch:
+
+env:
+  # El mismo commit de vcpkg que usa el CI de RustDesk.
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  SCITER_DYLIB_URL: "https://raw.githubusercontent.com/c-smile/sciter-sdk/master/bin.osx/libsciter.dylib"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: x86_64-apple-darwin / Rust ${{ matrix.rust }}
+    runs-on: macos-15-intel
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        # 1.75 es la versión que RustDesk fija para Sciter (1.78 cambia el ABI de i128).
+        # 1.81 es la que fija para macOS en su CI. Probamos las dos.
+        rust: ["1.75", "1.81"]
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "10.14"
+      # El Core 2 Duo no tiene AVX/AVX2 ni SSE4.2.
+      RUSTFLAGS: "-C target-cpu=core2"
+    steps:
+      - name: Checkout (con submódulos)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Instalar dependencias de sistema
+        run: brew install nasm pkg-config autoconf automake libtool
+
+      - name: Toolchain de Rust ${{ matrix.rust }}
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ matrix.rust }}
+          targets: x86_64-apple-darwin
+
+      - name: Instalar vcpkg
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Caché binaria de vcpkg
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-bincache
+          key: vcpkg-x64-osx-${{ env.VCPKG_COMMIT_ID }}-${{ hashFiles('vcpkg.json') }}
+
+      - name: Instalar librerías (libvpx, libyuv, opus, aom...)
+        env:
+          VCPKG_BINARY_SOURCES: "clear;files,${{ runner.temp }}/vcpkg-bincache,readwrite"
+        run: |
+          mkdir -p "${{ runner.temp }}/vcpkg-bincache"
+          if ! "$VCPKG_ROOT/vcpkg" install --x-install-root="$VCPKG_ROOT/installed"; then
+            find "$VCPKG_ROOT" -name "*.log" -exec sh -c 'echo "== $1"; cat "$1"' _ {} \;
+            exit 1
+          fi
+
+      - name: Descargar Sciter (libsciter.dylib)
+        run: |
+          curl -fsSL -o libsciter.dylib "$SCITER_DYLIB_URL"
+          file libsciter.dylib
+          lipo -archs libsciter.dylib
+
+      - name: Instalar cargo-bundle
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable install cargo-bundle --locked
+
+      - name: Compilar y empaquetar RustDesk.app
+        run: |
+          rustc -V
+          cargo --locked bundle --release --features inline
+          APP=target/release/bundle/osx/RustDesk.app
+          strip "$APP/Contents/MacOS/rustdesk"
+          cp libsciter.dylib "$APP/Contents/MacOS/"
+          codesign --force --deep -s - "$APP"
+
+      - name: Informe del binario
+        run: |
+          APP=target/release/bundle/osx/RustDesk.app
+          ls -la "$APP/Contents/MacOS"
+          lipo -archs "$APP/Contents/MacOS/rustdesk"
+          otool -L "$APP/Contents/MacOS/rustdesk"
+          # Solo informativo: cuántas instrucciones AVX aparecen en el binario principal.
+          echo "AVX en rustdesk: $(otool -tvV "$APP/Contents/MacOS/rustdesk" | grep -c -E 'vzeroupper|vpbroadcast|vfmadd|vgather' || true)"
+
+      - name: Comprimir
+        run: |
+          ditto -c -k --keepParent target/release/bundle/osx/RustDesk.app \
+            "RustDesk-sciter-macos-x86_64-rust${{ matrix.rust }}.zip"
+
+      - name: Subir artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: RustDesk-sciter-macos-x86_64-rust${{ matrix.rust }}
+          path: RustDesk-sciter-macos-x86_64-rust${{ matrix.rust }}.zip
+          if-no-files-found: error
