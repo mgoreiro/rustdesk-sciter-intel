@@ -22,9 +22,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 1.75 es la versión que RustDesk fija para Sciter (1.78 cambia el ABI de i128).
-        # 1.81 es la que fija para macOS en su CI. Probamos las dos.
-        rust: ["1.75", "1.81"]
+        # RustDesk fija 1.75 para Sciter (1.78 cambia el ABI de i128), pero la dependencia
+        # rdev necesita 1.76 como mínimo. 1.81 es la que fija para macOS en su CI.
+        rust: ["1.76", "1.81"]
     env:
       MACOSX_DEPLOYMENT_TARGET: "10.14"
       # El Core 2 Duo no tiene AVX/AVX2 ni SSE4.2.
@@ -81,6 +81,9 @@ jobs:
           curl -fsSL -o libsciter.dylib "$SCITER_DYLIB_URL"
           file libsciter.dylib
           lipo -archs libsciter.dylib
+
+      - name: Generar la UI Sciter embebida (inline.rs)
+        run: python3 res/inline-sciter.py
 
       - name: Compilar RustDesk
         run: |
